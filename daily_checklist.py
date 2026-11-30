@@ -7,6 +7,7 @@ import os
 import sys
 import uuid
 from datetime import datetime, timedelta
+from daily_report_tools import ReportTools
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
@@ -257,10 +258,10 @@ class TemplateManagerDialog(tk.Toplevel):
             self.app.refresh_list()
 
 
-class DailyChecklistApp:
+class DailyChecklistApp(ReportTools):
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("Daily Report 2.0 | Công việc hằng ngày")
+        self.root.title("Daily Report 3.0 | Công việc hằng ngày")
         self.root.geometry("1180x740")
         self.root.minsize(980, 640)
 
@@ -284,6 +285,8 @@ class DailyChecklistApp:
         # Tự động nạp mẫu nếu mở ngày mới chưa khởi tạo dữ liệu
         self._auto_populate_if_new_day(self.current_date)
         self.refresh_list()
+        self.apply_theme()
+        self.reminder_tick()
 
     def _setup_style(self):
         style = ttk.Style()
@@ -318,9 +321,10 @@ class DailyChecklistApp:
         header.pack(fill=tk.X)
         tk.Label(header, text="DAILY REPORT", bg="#172b4d", fg="#ffffff",
                  font=("Segoe UI", 18, "bold")).pack(side=tk.LEFT)
-        tk.Label(header, text="Quản lý công việc hằng ngày  |  V2.0", bg="#172b4d",
+        tk.Label(header, text="Quản lý công việc hằng ngày  |  V3.0", bg="#172b4d",
                  fg="#cbd5e1", font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=16)
-        ttk.Button(header, text="Xuất báo cáo CSV", command=self.export_report).pack(side=tk.RIGHT)
+        ttk.Button(header, text="Báo cáo", command=self.open_report).pack(side=tk.RIGHT)
+        ttk.Button(header, text="Sáng / Tối", command=self.toggle_theme).pack(side=tk.RIGHT, padx=6)
         ttk.Button(header, text="Lưu dữ liệu", command=self.save_data).pack(side=tk.RIGHT, padx=(0, 8))
 
         # --- Thanh điều hướng ngày ---
@@ -428,24 +432,27 @@ class DailyChecklistApp:
         ttk.Button(search_frame, text="Xóa lọc", command=self.clear_filters).pack(side=tk.LEFT, padx=8)
         self.result_label = ttk.Label(search_frame, text="")
         self.result_label.pack(side=tk.RIGHT)
+        ttk.Button(search_frame, text="Nhóm / Hạn", command=self.edit_task_metadata).pack(side=tk.LEFT)
 
         # --- Bảng danh sách công việc ---
         table_frame = ttk.Frame(self.root, padding=(12, 4))
         table_frame.pack(fill=tk.BOTH, expand=True)
 
-        columns = ("status", "priority", "title", "time")
+        columns = ("status", "priority", "title", "time", "group", "due")
         self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse")
         self.tree.heading("status", text="Trạng thái")
         self.tree.heading("priority", text="Ưu tiên")
         self.tree.heading("title", text="Nội dung công việc")
         self.tree.heading("time", text="Giờ tạo")
-        self.heading_names = dict(zip(columns, ("Trạng thái", "Ưu tiên", "Nội dung công việc", "Giờ tạo")))
+        self.heading_names = dict(zip(columns, ("Trạng thái", "Ưu tiên", "Nội dung công việc", "Giờ tạo", "Nhóm", "Hạn")))
         for column, title in self.heading_names.items():
             self.tree.heading(column, text=title, command=lambda c=column: self.sort_by(c))
 
         self.tree.column("status", width=130, anchor=tk.W, stretch=False)
         self.tree.column("priority", width=95, anchor=tk.CENTER, stretch=False)
-        self.tree.column("title", width=510, anchor=tk.W, stretch=True)
+        self.tree.column("title", width=350, anchor=tk.W, stretch=True)
+        self.tree.column("group", width=110, anchor=tk.W, stretch=False)
+        self.tree.column("due", width=125, anchor=tk.CENTER, stretch=False)
         self.tree.column("time", width=80, anchor=tk.CENTER, stretch=False)
 
         for status, color in STATUS_COLORS.items():
@@ -476,6 +483,7 @@ class DailyChecklistApp:
         self.context_menu.add_separator()
         self.context_menu.add_command(label="Lưu việc này làm mẫu lặp lại", command=self.save_selected_as_template)
         self.context_menu.add_command(label="Sửa công việc...", command=self.edit_selected_task)
+        self.context_menu.add_command(label="Nhóm và hạn công việc", command=self.edit_task_metadata)
         self.context_menu.add_command(label="Sao chép nội dung", command=self.copy_selected_title)
         self.context_menu.add_command(label="Xóa công việc", command=self.delete_selected_task)
 
@@ -506,7 +514,7 @@ class DailyChecklistApp:
         try:
             with open(self.data_file, "r", encoding="utf-8") as f:
                 content = json.load(f)
-                if not isinstance(content, dict):
+            if not isinstance(content, dict):
                 raise ValueError("Dữ liệu JSON phải là một đối tượng.")
             if not isinstance(content.get("_templates", []), list) or not isinstance(content.get("_settings", {}), dict):
                 raise ValueError("Cấu trúc mẫu hoặc cài đặt không hợp lệ.")
@@ -836,7 +844,7 @@ class DailyChecklistApp:
                   if (self.filter_var.get() == "Tất cả" or t["status"] == self.filter_var.get())
                   and (self.priority_filter_var.get() == "Tất cả" or
                        t.get("priority", "Trung bình") == self.priority_filter_var.get())
-                  and query in self.normalize_search(t["title"])]
+                  and query in self.normalize_search(t["title"] + " " + t.get("group", ""))]
         if self.sort_column:
             def key(t):
                 if self.sort_column == "status":
@@ -846,6 +854,10 @@ class DailyChecklistApp:
                     return PRIORITY_OPTIONS.index(priority) if priority in PRIORITY_OPTIONS else 99
                 if self.sort_column == "title":
                     return self.normalize_search(t["title"])
+                if self.sort_column == "group":
+                    return self.normalize_search(t.get("group", ""))
+                if self.sort_column == "due":
+                    return t.get("due", "")
                 return t.get("created_at", "")
             result.sort(key=key, reverse=self.sort_desc)
         return result
@@ -933,6 +945,8 @@ class DailyChecklistApp:
                     task.get("priority", "Trung bình"),
                     title_display,
                     task.get("created_at", ""),
+                    task.get("group", ""),
+                    task.get("due", ""),
                 ),
                 tags=(task["status"],),
             )
