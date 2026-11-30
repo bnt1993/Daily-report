@@ -1,0 +1,39 @@
+name: Checklist tests
+on:
+  pull_request:
+  push:
+    branches: ["upgrade/daily-checklist-v2"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tkinter and virtual display
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth
+      - name: Compile and test
+        run: |
+          /usr/bin/python3 -m py_compile daily_checklist.py
+          /usr/bin/python3 -m unittest -v test_daily_checklist
+      - name: Start real Tkinter UI
+        run: |
+          xvfb-run -a /usr/bin/python3 - <<'PY'
+          import tkinter as tk
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from unittest.mock import patch
+          from daily_checklist import DailyChecklistApp
+          with TemporaryDirectory() as tmp:
+              with patch("daily_checklist.get_data_file_path", return_value=str(Path(tmp) / "tasks.json")):
+                  root = tk.Tk()
+                  app = DailyChecklistApp(root)
+                  root.update()
+                  app.task_entry.insert(0, "Đối chiếu kho")
+                  app.add_task()
+                  app.search_var.set("doi chieu")
+                  root.update()
+                  assert len(app.tree.get_children()) == 1
+                  assert app.kpi_vars[0].get() == "1"
+                  root.destroy()
+          PY
