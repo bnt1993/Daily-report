@@ -1,0 +1,23 @@
+name: Build Windows EXE
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install openpyxl pyinstaller
+      - run: python -m py_compile daily_checklist.py daily_report_tools.py
+      - run: python -m unittest -v test_daily_checklist
+      - run: python -m PyInstaller --noconfirm --onefile --windowed --name DailyReport daily_checklist.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DailyReport-V3-Windows
+          path: dist/DailyReport.exe
+          if-no-files-found: error
