@@ -1,10 +1,14 @@
+import csv
 import json
+import shutil
+import tempfile
+import unicodedata
 import os
 import sys
 import uuid
 from datetime import datetime, timedelta
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 
 STATUS_OPTIONS = ["Chưa làm", "Đang làm", "Hoàn thành", "Tạm hoãn"]
 PRIORITY_OPTIONS = ["Cao", "Trung bình", "Thấp"]
@@ -219,6 +223,10 @@ class TemplateManagerDialog(tk.Toplevel):
             if not new_title:
                 messagebox.showwarning("Thiếu thông tin", "Nội dung không được để trống.", parent=edit_win)
                 return
+            if any(t["id"] != tpl["id"] and t["title"].strip().casefold() == new_title.casefold()
+                   for t in self.app.templates):
+                messagebox.showwarning("Trùng lặp", "Công việc mẫu đã tồn tại.", parent=edit_win)
+                return
             tpl["title"] = new_title
             tpl["priority"] = p_var.get()
             self.app.save_data()
@@ -252,9 +260,9 @@ class TemplateManagerDialog(tk.Toplevel):
 class DailyChecklistApp:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("Checklist Công Việc Hằng Ngày")
-        self.root.geometry("900x600")
-        self.root.minsize(780, 520)
+        self.root.title("Daily Report 2.0 | Công việc hằng ngày")
+        self.root.geometry("1180x740")
+        self.root.minsize(980, 640)
 
         self.data_file = get_data_file_path()
         self.raw_data = self.load_data()
@@ -262,8 +270,14 @@ class DailyChecklistApp:
         self.settings = self.raw_data.setdefault("_settings", {"auto_load_templates": True})
         self.current_date = datetime.now().date()
 
+        self.sort_column = None
+        self.sort_desc = False
         self._setup_style()
         self._build_ui()
+        self.root.bind("<Control-f>", lambda _e: self.search_entry.focus_set())
+        self.root.bind("<Control-n>", lambda _e: self.task_entry.focus_set())
+        self.tree.bind("<Delete>", lambda _e: self.delete_selected_task())
+        self.tree.bind("<F2>", lambda _e: self.edit_selected_task())
 
         # Tự động nạp mẫu nếu mở ngày mới chưa khởi tạo dữ liệu
         self._auto_populate_if_new_day(self.current_date)
@@ -274,12 +288,39 @@ class DailyChecklistApp:
         if "clam" in style.theme_names():
             style.theme_use("clam")
 
-        style.configure("Treeview", rowheight=30, font=("Segoe UI", 10))
-        style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
-        style.configure("Header.TLabel", font=("Segoe UI", 13, "bold"))
-        style.configure("Accent.TButton", font=("Segoe UI", 9, "bold"))
+        self.root.configure(bg="#eff3f8")
+        self.root.option_add("*Font", ("Segoe UI", 10))
+        style.configure(".", font=("Segoe UI", 10), background="#eff3f8", foreground="#23344b")
+        style.configure("TFrame", background="#eff3f8")
+        style.configure("TLabel", background="#eff3f8", foreground="#23344b")
+        style.configure("TLabelframe", background="#eff3f8", bordercolor="#cbd5e1")
+        style.configure("TLabelframe.Label", font=("Segoe UI", 10, "bold"), foreground="#334155")
+        style.configure("TButton", padding=(10, 6), background="#ffffff", bordercolor="#cbd5e1")
+        style.map("TButton", background=[("active", "#dbeafe"), ("pressed", "#bfdbfe")])
+        style.configure("Treeview", rowheight=36, font=("Segoe UI", 10), background="#ffffff",
+                        fieldbackground="#ffffff", foreground="#23344b", bordercolor="#cbd5e1")
+        style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"),
+                        background="#e2e8f0", padding=(8, 8))
+        style.map("Treeview", background=[("selected", "#2563eb")], foreground=[("selected", "#ffffff")])
+        style.configure("Header.TLabel", font=("Segoe UI", 14, "bold"))
+        style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"), background="#2563eb", foreground="#ffffff")
+        style.map("Accent.TButton", background=[("active", "#1d4ed8"), ("pressed", "#1e40af")])
+        style.configure("Horizontal.TProgressbar", background="#16a34a", troughcolor="#dbe4ef")
+        style.configure("Card.TFrame", background="#ffffff")
+        style.configure("Card.TLabel", background="#ffffff", foreground="#64748b", font=("Segoe UI", 10))
+        for i, color in enumerate(("#2563eb", "#64748b", "#b45309", "#15803d", "#7c3aed")):
+            style.configure(f"KPI{i}.TLabel", background="#ffffff", foreground=color, font=("Segoe UI", 22, "bold"))
 
     def _build_ui(self):
+        header = tk.Frame(self.root, bg="#172b4d", padx=18, pady=12)
+        header.pack(fill=tk.X)
+        tk.Label(header, text="DAILY REPORT", bg="#172b4d", fg="#ffffff",
+                 font=("Segoe UI", 18, "bold")).pack(side=tk.LEFT)
+        tk.Label(header, text="Quản lý công việc hằng ngày  |  V2.0", bg="#172b4d",
+                 fg="#cbd5e1", font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=16)
+        ttk.Button(header, text="Xuất báo cáo CSV", command=self.export_report).pack(side=tk.RIGHT)
+        ttk.Button(header, text="Lưu dữ liệu", command=self.save_data).pack(side=tk.RIGHT, padx=(0, 8))
+
         # --- Thanh điều hướng ngày ---
         top_frame = ttk.Frame(self.root, padding=(12, 10, 12, 6))
         top_frame.pack(fill=tk.X)
@@ -289,6 +330,19 @@ class DailyChecklistApp:
         self.date_label.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=10)
         ttk.Button(top_frame, text="Hôm nay", width=10, command=self.go_today).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(top_frame, text="Hôm sau ▶", width=12, command=lambda: self.change_date(1)).pack(side=tk.LEFT)
+        ttk.Button(top_frame, text="Chọn ngày", command=self.jump_date).pack(side=tk.LEFT, padx=(8, 0))
+
+        cards = ttk.Frame(self.root, padding=(12, 0, 12, 4))
+        cards.pack(fill=tk.X)
+        self.kpi_vars = []
+        for i, title in enumerate(("Tổng công việc", "Chưa làm", "Đang làm", "Hoàn thành", "Tạm hoãn")):
+            cards.columnconfigure(i, weight=1, uniform="kpi")
+            card = ttk.Frame(cards, style="Card.TFrame", padding=(14, 8))
+            card.grid(row=0, column=i, sticky="nsew", padx=(0, 6) if i < 4 else 0)
+            ttk.Label(card, text=title, style="Card.TLabel").pack(anchor="w")
+            var = tk.StringVar(value="0")
+            self.kpi_vars.append(var)
+            ttk.Label(card, textvariable=var, style=f"KPI{i}.TLabel").pack(anchor="w")
 
         # --- Khu vực thêm công việc mới ---
         input_frame = ttk.LabelFrame(self.root, text=" Thêm công việc mới ", padding=10)
@@ -356,6 +410,23 @@ class DailyChecklistApp:
         self.progress_bar = ttk.Progressbar(filter_frame, length=150, mode="determinate")
         self.progress_bar.pack(side=tk.RIGHT)
 
+        search_frame = ttk.Frame(self.root, padding=(12, 4))
+        search_frame.pack(fill=tk.X)
+        ttk.Label(search_frame, text="Tìm việc:").pack(side=tk.LEFT, padx=(0, 6))
+        self.search_var = tk.StringVar()
+        self.search_entry = ttk.Entry(search_frame, textvariable=self.search_var)
+        self.search_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.search_var.trace_add("write", lambda *_: self.refresh_list())
+        ttk.Label(search_frame, text="Ưu tiên:").pack(side=tk.LEFT, padx=(12, 6))
+        self.priority_filter_var = tk.StringVar(value="Tất cả")
+        priority_filter = ttk.Combobox(search_frame, textvariable=self.priority_filter_var,
+                                       values=["Tất cả"] + PRIORITY_OPTIONS, state="readonly", width=12)
+        priority_filter.pack(side=tk.LEFT)
+        priority_filter.bind("<<ComboboxSelected>>", lambda _e: self.refresh_list())
+        ttk.Button(search_frame, text="Xóa lọc", command=self.clear_filters).pack(side=tk.LEFT, padx=8)
+        self.result_label = ttk.Label(search_frame, text="")
+        self.result_label.pack(side=tk.RIGHT)
+
         # --- Bảng danh sách công việc ---
         table_frame = ttk.Frame(self.root, padding=(12, 4))
         table_frame.pack(fill=tk.BOTH, expand=True)
@@ -366,6 +437,9 @@ class DailyChecklistApp:
         self.tree.heading("priority", text="Ưu tiên")
         self.tree.heading("title", text="Nội dung công việc")
         self.tree.heading("time", text="Giờ tạo")
+        self.heading_names = dict(zip(columns, ("Trạng thái", "Ưu tiên", "Nội dung công việc", "Giờ tạo")))
+        for column, title in self.heading_names.items():
+            self.tree.heading(column, text=title, command=lambda c=column: self.sort_by(c))
 
         self.tree.column("status", width=130, anchor=tk.W, stretch=False)
         self.tree.column("priority", width=95, anchor=tk.CENTER, stretch=False)
@@ -386,7 +460,8 @@ class DailyChecklistApp:
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
-        self.tree.bind("<Double-1>", lambda _e: self.edit_selected_task())
+        self.tree.bind("<Double-1>", lambda e: self.edit_selected_task()
+                       if self.tree.identify_row(e.y) and self.tree.identify_region(e.x, e.y) == "cell" else None)
         self.tree.bind("<Button-3>", self._show_context_menu)
 
         # Menu chuột phải đổi trạng thái nhanh
@@ -399,6 +474,7 @@ class DailyChecklistApp:
         self.context_menu.add_separator()
         self.context_menu.add_command(label="Lưu việc này làm mẫu lặp lại", command=self.save_selected_as_template)
         self.context_menu.add_command(label="Sửa công việc...", command=self.edit_selected_task)
+        self.context_menu.add_command(label="Sao chép nội dung", command=self.copy_selected_title)
         self.context_menu.add_command(label="Xóa công việc", command=self.delete_selected_task)
 
         # --- Thanh nút thao tác phía dưới ---
@@ -417,6 +493,9 @@ class DailyChecklistApp:
             side=tk.RIGHT, padx=(6, 0)
         )
         ttk.Button(bottom_frame, text="Sửa việc chọn", command=self.edit_selected_task).pack(side=tk.RIGHT)
+        self.status_label = ttk.Label(self.root, text="Sẵn sàng  |  Ctrl+N: thêm việc  ·  Ctrl+F: tìm kiếm  ·  F2: sửa",
+                                      padding=(12, 4))
+        self.status_label.pack(fill=tk.X, side=tk.BOTTOM)
 
     # --- Quản lý dữ liệu ---
     def load_data(self) -> dict:
@@ -425,16 +504,59 @@ class DailyChecklistApp:
         try:
             with open(self.data_file, "r", encoding="utf-8") as f:
                 content = json.load(f)
-                return content if isinstance(content, dict) else {}
-        except (json.JSONDecodeError, OSError):
-            return {}
+                if not isinstance(content, dict):
+                raise ValueError("Dữ liệu JSON phải là một đối tượng.")
+            if not isinstance(content.get("_templates", []), list) or not isinstance(content.get("_settings", {}), dict):
+                raise ValueError("Cấu trúc mẫu hoặc cài đặt không hợp lệ.")
+            for key, items in content.items():
+                if key.startswith("_"):
+                    continue
+                if not isinstance(items, list) or any(not isinstance(t, dict) or
+                    not isinstance(t.get("id"), str) or not isinstance(t.get("title"), str) or
+                    t.get("status") not in STATUS_OPTIONS for t in items):
+                    raise ValueError(f"Dữ liệu công việc không hợp lệ: {key}")
+                if len({t["id"] for t in items}) != len(items):
+                    raise ValueError(f"Trùng mã công việc: {key}")
+            templates = content.get("_templates", [])
+            if any(not isinstance(t, dict) or not isinstance(t.get("id"), str) or
+                   not isinstance(t.get("title"), str) for t in templates):
+                raise ValueError("Cấu trúc công việc mẫu không hợp lệ.")
+            if len({t["id"] for t in templates}) != len(templates):
+                raise ValueError("Trùng mã công việc mẫu.")
+            return content
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("Không thể mở dữ liệu",
+                                 f"File gốc được giữ nguyên. Kiểm tra file JSON hoặc bản .bak.\n{exc}",
+                                 parent=self.root)
+            raise SystemExit(1) from exc
 
     def save_data(self):
+        temp_path = None
         try:
-            with open(self.data_file, "w", encoding="utf-8") as f:
+            directory = os.path.dirname(os.path.abspath(self.data_file))
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
+                                             prefix=".daily-", suffix=".tmp", delete=False) as f:
+                temp_path = f.name
                 json.dump(self.raw_data, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            if os.path.exists(self.data_file):
+                shutil.copy2(self.data_file, self.data_file + ".bak")
+            os.replace(temp_path, self.data_file)
+            if hasattr(self, "status_label"):
+                self.status_label.config(text="Đã lưu dữ liệu lúc " + datetime.now().strftime("%H:%M:%S"))
+            return True
         except OSError as exc:
-            messagebox.showerror("Lỗi lưu dữ liệu", f"Không thể ghi file dữ liệu:\n{exc}")
+            if hasattr(self, "status_label"):
+                self.status_label.config(text="Lỗi lưu: dữ liệu hiện tại chưa được ghi xuống file")
+            messagebox.showerror("Lỗi lưu dữ liệu", f"Không thể ghi file dữ liệu:\n{exc}", parent=self.root)
+            return False
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
 
     def date_key(self, target_date=None) -> str:
         d = target_date or self.current_date
@@ -481,6 +603,7 @@ class DailyChecklistApp:
                         "from_template": True,
                     }
                 )
+                existing_titles.add(tpl["title"].strip().lower())
                 added_count += 1
 
         if added_count > 0:
@@ -553,7 +676,7 @@ class DailyChecklistApp:
         if self.filter_var.get() not in ("Tất cả", new_status):
             self.filter_var.set("Tất cả")
 
-        self.refresh_list()
+        self.clear_filters()
         self.task_entry.focus()
 
     def _get_selected_task(self):
@@ -663,6 +786,7 @@ class DailyChecklistApp:
                         "created_at": datetime.now().strftime("%H:%M"),
                     }
                 )
+                existing_titles.add(t["title"].strip().lower())
                 added_count += 1
 
         if added_count:
@@ -676,7 +800,98 @@ class DailyChecklistApp:
         row_id = self.tree.identify_row(event.y)
         if row_id:
             self.tree.selection_set(row_id)
-            self.context_menu.tk_popup(event.x_root, event.y_root)
+            try:
+                self.context_menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                self.context_menu.grab_release()
+
+    def clear_filters(self):
+        self.filter_var.set("Tất cả")
+        self.priority_filter_var.set("Tất cả")
+        self.search_var.set("")
+        self.refresh_list()
+
+    @staticmethod
+    def normalize_search(value):
+        text = unicodedata.normalize("NFD", str(value).casefold().replace("đ", "d"))
+        return "".join(c for c in text if not unicodedata.combining(c))
+
+    def visible_tasks(self, tasks):
+        query = self.normalize_search(self.search_var.get().strip())
+        result = [t for t in tasks
+                  if (self.filter_var.get() == "Tất cả" or t["status"] == self.filter_var.get())
+                  and (self.priority_filter_var.get() == "Tất cả" or
+                       t.get("priority", "Trung bình") == self.priority_filter_var.get())
+                  and query in self.normalize_search(t["title"])]
+        if self.sort_column:
+            def key(t):
+                if self.sort_column == "status":
+                    return STATUS_OPTIONS.index(t["status"])
+                if self.sort_column == "priority":
+                    priority = t.get("priority", "Trung bình")
+                    return PRIORITY_OPTIONS.index(priority) if priority in PRIORITY_OPTIONS else 99
+                if self.sort_column == "title":
+                    return self.normalize_search(t["title"])
+                return t.get("created_at", "")
+            result.sort(key=key, reverse=self.sort_desc)
+        return result
+
+    def sort_by(self, column):
+        self.sort_desc = not self.sort_desc if self.sort_column == column else False
+        self.sort_column = column
+        for key, title in self.heading_names.items():
+            suffix = (" ▼" if self.sort_desc else " ▲") if key == column else ""
+            self.tree.heading(key, text=title + suffix)
+        self.refresh_list()
+
+    def copy_selected_title(self):
+        task = self._get_selected_task()
+        if task:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(task["title"])
+
+    def jump_date(self):
+        from tkinter import simpledialog
+        value = simpledialog.askstring("Chọn ngày", "Nhập ngày (dd/mm/yyyy):",
+                                      initialvalue=self.current_date.strftime("%d/%m/%Y"), parent=self.root)
+        if value is None:
+            return
+        try:
+            target = datetime.strptime(value.strip(), "%d/%m/%Y").date()
+        except ValueError:
+            messagebox.showwarning("Ngày không hợp lệ", "Hãy nhập theo định dạng dd/mm/yyyy.", parent=self.root)
+            return
+        self.current_date = target
+        self._auto_populate_if_new_day(target)
+        self.refresh_list()
+
+    @staticmethod
+    def csv_safe(value):
+        value = str(value)
+        return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n")) else value
+
+    def export_report(self):
+        path = filedialog.asksaveasfilename(parent=self.root, defaultextension=".csv",
+            initialfile=f"Daily-report-{self.date_key()}.csv", filetypes=[("CSV Excel", "*.csv")])
+        if not path:
+            return
+        if os.path.normcase(os.path.abspath(path)) in {
+            os.path.normcase(os.path.abspath(self.data_file)),
+            os.path.normcase(os.path.abspath(self.data_file + ".bak")),
+        }:
+            messagebox.showwarning("Đường dẫn không hợp lệ", "Không thể ghi đè dữ liệu ứng dụng.", parent=self.root)
+            return
+        try:
+            with open(path, "w", encoding="utf-8-sig", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(["Ngày", "Nội dung", "Trạng thái", "Ưu tiên", "Giờ tạo"])
+                for task in self.get_current_tasks():
+                    writer.writerow([self.date_key(), self.csv_safe(task["title"]), task["status"],
+                                     self.csv_safe(task.get("priority", "Trung bình")),
+                                     self.csv_safe(task.get("created_at", ""))])
+            messagebox.showinfo("Xuất báo cáo", f"Đã xuất toàn bộ công việc ngày đang xem:\n{path}", parent=self.root)
+        except OSError as exc:
+            messagebox.showerror("Lỗi xuất báo cáo", str(exc), parent=self.root)
 
     # --- Cập nhật giao diện ---
     def refresh_list(self):
@@ -685,15 +900,14 @@ class DailyChecklistApp:
         today_tag = " (Hôm nay)" if self.current_date == datetime.now().date() else ""
         self.date_label.config(text=f"{wd}, {self.current_date.strftime('%d/%m/%Y')}{today_tag}")
 
+        selection = self.tree.selection()
         for item in self.tree.get_children():
             self.tree.delete(item)
 
         tasks = self.get_current_tasks()
-        active_filter = self.filter_var.get()
+        visible = self.visible_tasks(tasks)
 
-        for task in tasks:
-            if active_filter != "Tất cả" and task["status"] != active_filter:
-                continue
+        for task in visible:
             status_display = STATUS_ICONS.get(task["status"], task["status"])
             title_display = f"🔁 {task['title']}" if task.get("from_template") else task["title"]
             self.tree.insert(
@@ -709,8 +923,17 @@ class DailyChecklistApp:
                 tags=(task["status"],),
             )
 
+        for item in selection:
+            if self.tree.exists(item):
+                self.tree.selection_set(item)
+                self.tree.focus(item)
+                self.tree.see(item)
         total = len(tasks)
-        done = sum(1 for t in tasks if t["status"] == "Hoàn thành")
+        counts = [sum(1 for t in tasks if t["status"] == status) for status in STATUS_OPTIONS]
+        for var, count in zip(self.kpi_vars, [total] + counts):
+            var.set(str(count))
+        self.result_label.config(text=f"Hiển thị {len(visible)}/{total} việc")
+        done = counts[2]
         percent = int((done / total) * 100) if total else 0
         self.progress_bar["value"] = percent
         self.progress_label.config(text=f"Hoàn thành: {done}/{total} ({percent}%)")
