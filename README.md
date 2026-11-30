@@ -1,6 +1,6 @@
-# Daily Report 2.0
+# Daily Report 3.0
 
-Ứng dụng quản lý công việc hằng ngày chạy ngoại tuyến bằng Python 3 và Tkinter, không cần thư viện pip bên ngoài.
+Ứng dụng quản lý công việc hằng ngày chạy ngoại tuyến bằng Python 3 và Tkinter, không cần thư viện pip cho chức năng cơ bản; xuất XLSX cần openpyxl.
 
 ## Khởi động
 
@@ -33,4 +33,13 @@ python -m py_compile daily_checklist.py
 python -m unittest -v test_daily_checklist
 ```
 
-Gói ZIP cũ trong repo chưa được đóng gói lại; hãy dùng file Python mới trên nhánh V2.
+Gói ZIP cũ trong repo chưa được đóng gói lại; hãy dùng file Python mới trên nhánh V3.
+
+## V3
+- Chế độ sáng/tối lưu trong cài đặt.
+- Chọn công việc rồi bấm Nhóm / Hạn để đặt nhóm và thời hạn.
+- Nhắc đến hạn mỗi phút khi ứng dụng đang mở; không chạy nền khi đóng.
+- Báo cáo ngày/tuần/tháng, biểu đồ tỷ lệ hoàn thành, nhấn đúp ngày để mở checklist, sao chép nội dung báo cáo.
+- Xuất XLSX: cài `python -m pip install openpyxl` nếu chạy mã nguồn.
+- GitHub Actions > Build Windows EXE > Artifacts > DailyReport-V3-Windows. Giải nén EXE và đặt cạnh JSON cũ. EXE không yêu cầu cài Python.
+- Chưa ký số EXE; kiểm tra chính sách máy công ty trước khi sử dụng.
