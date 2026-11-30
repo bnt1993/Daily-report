@@ -44,8 +44,8 @@ class TemplateManagerDialog(tk.Toplevel):
         super().__init__(parent_app.root)
         self.app = parent_app
         self.title("Quản lý Công Việc Mẫu Lặp Lại Hằng Ngày")
-        self.geometry("620x440")
-        self.minsize(540, 380)
+        self.geometry("760x500")
+        self.minsize(700, 420)
         self.transient(parent_app.root)
         self.grab_set()
 
@@ -198,7 +198,7 @@ class TemplateManagerDialog(tk.Toplevel):
 
         edit_win = tk.Toplevel(self)
         edit_win.title("Sửa công việc mẫu")
-        edit_win.geometry("400x175")
+        edit_win.geometry("460x220")
         edit_win.resizable(False, False)
         edit_win.transient(self)
         edit_win.grab_set()
@@ -270,6 +270,8 @@ class DailyChecklistApp:
         self.settings = self.raw_data.setdefault("_settings", {"auto_load_templates": True})
         self.current_date = datetime.now().date()
 
+        self.dirty = False
+        self.root.protocol("WM_DELETE_WINDOW", self.close_app)
         self.sort_column = None
         self.sort_desc = False
         self._setup_style()
@@ -531,6 +533,7 @@ class DailyChecklistApp:
             raise SystemExit(1) from exc
 
     def save_data(self):
+        self.dirty = True
         temp_path = None
         try:
             directory = os.path.dirname(os.path.abspath(self.data_file))
@@ -543,6 +546,7 @@ class DailyChecklistApp:
             if os.path.exists(self.data_file):
                 shutil.copy2(self.data_file, self.data_file + ".bak")
             os.replace(temp_path, self.data_file)
+            self.dirty = False
             if hasattr(self, "status_label"):
                 self.status_label.config(text="Đã lưu dữ liệu lúc " + datetime.now().strftime("%H:%M:%S"))
             return True
@@ -557,6 +561,15 @@ class DailyChecklistApp:
                     os.unlink(temp_path)
                 except OSError:
                     pass
+
+    def close_app(self):
+        if self.dirty:
+            answer = messagebox.askyesnocancel("Dữ liệu chưa lưu",
+                "Có thay đổi chưa lưu.\nCó: thử lưu lại; Không: thoát bỏ thay đổi; Hủy: quay lại.",
+                parent=self.root)
+            if answer is None or (answer and not self.save_data()):
+                return
+        self.root.destroy()
 
     def date_key(self, target_date=None) -> str:
         d = target_date or self.current_date
@@ -607,8 +620,8 @@ class DailyChecklistApp:
                 added_count += 1
 
         if added_count > 0:
-            self.save_data()
-            if not silent:
+            saved = self.save_data()
+            if not silent and saved:
                 messagebox.showinfo("Hoàn tất", f"Đã nạp {added_count} công việc mẫu vào ngày này.")
         elif not silent:
             messagebox.showinfo("Thông báo", "Tất cả công việc mẫu đang bật đã có sẵn trong ngày này.")
@@ -638,8 +651,8 @@ class DailyChecklistApp:
                 "active": True,
             }
         )
-        self.save_data()
-        messagebox.showinfo("Đã lưu mẫu", f"Đã thêm \"{task['title']}\" vào danh sách công việc mẫu hằng ngày.")
+        if self.save_data():
+            messagebox.showinfo("Đã lưu mẫu", f"Đã thêm \"{task['title']}\" vào danh sách công việc mẫu hằng ngày.")
 
     # --- Điều hướng ngày ---
     def change_date(self, delta_days: int):
@@ -716,7 +729,7 @@ class DailyChecklistApp:
 
         dialog = tk.Toplevel(self.root)
         dialog.title("Chỉnh sửa công việc")
-        dialog.geometry("420x210")
+        dialog.geometry("520x270")
         dialog.resizable(False, False)
         dialog.transient(self.root)
         dialog.grab_set()
@@ -790,9 +803,10 @@ class DailyChecklistApp:
                 added_count += 1
 
         if added_count:
-            self.save_data()
+            saved = self.save_data()
             self.refresh_list()
-            messagebox.showinfo("Hoàn tất", f"Đã chuyển {added_count} việc chưa xong sang ngày hiện tại.")
+            if saved:
+                messagebox.showinfo("Hoàn tất", f"Đã chuyển {added_count} việc chưa xong sang ngày hiện tại.")
         else:
             messagebox.showinfo("Thông báo", "Các công việc tồn đọng đã có sẵn trong ngày này.")
 
